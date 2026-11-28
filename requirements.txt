@@ -1,0 +1,8 @@
+pandas
+numpy
+matplotlib
+pyarrow
+scikit-learn
+catboost
+optuna
+jupyterlab
