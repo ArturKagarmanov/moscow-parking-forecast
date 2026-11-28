@@ -5,8 +5,9 @@ from pathlib import Path
 import pandas as pd
 
 
-VALIDATION_START = pd.Timestamp("2026-08-01", tz="Europe/Moscow")
-TEST_START = pd.Timestamp("2026-10-01", tz="Europe/Moscow")
+LOCAL_TIMEZONE = "Europe/Moscow"
+VALIDATION_START = pd.Timestamp("2026-08-01", tz=LOCAL_TIMEZONE)
+TEST_START = pd.Timestamp("2026-10-01", tz=LOCAL_TIMEZONE)
 
 
 def load_occupancy(data_dir):
@@ -29,3 +30,12 @@ def split_occupancy(occ):
     val_occ = occ.loc[(time >= VALIDATION_START) & (time < TEST_START)]
     test_occ = occ.loc[time >= TEST_START]
     return train_occ, val_occ, test_occ
+
+
+def prepare_data(data_dir):
+    """Вернуть occ, spots, train_occ, val_occ и test_occ из локальных Parquet."""
+    occ = load_occupancy(data_dir)
+    spots = load_spots(data_dir)
+    occ["time"] = occ["time"].dt.tz_convert(LOCAL_TIMEZONE)
+    train_occ, val_occ, test_occ = split_occupancy(occ)
+    return occ, spots, train_occ, val_occ, test_occ
