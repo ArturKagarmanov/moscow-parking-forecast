@@ -20,3 +20,20 @@ python -m jupyter lab
 ```
 
 Границы разбиения по московскому времени заданы в [`src/data.py`](src/data.py). Откройте `01_eda.ipynb`, чтобы начать с обучающего периода.
+
+
+## Преодбработа
+
+Текущий этап: EDA
+
+Что сейчас использовать для получение преобработанного train:
+
+```python
+from src.data import prepare_data, preprocess_eda
+
+# Загрузка и разбиение
+occ, spots, train_occ, val_occ, test_occ = prepare_data(project_root / "data")
+
+# Обработка из EDA
+train_eda_occ, val_occ, test_occ = preprocess_eda(train_occ, val_occ, test_occ)
+```
