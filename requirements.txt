@@ -8,3 +8,4 @@ optuna
 jupyterlab
 datasets
 pyod
+statsmodels
