@@ -7,7 +7,6 @@
 2. [Бейзлайн и выбор метрики](notebooks/02_baseline_and_metric.ipynb) — формирование бэйзлайнов и выбор метрик. [DONE]
 3. [Подбор признаков](notebooks/03_features.ipynb) — создание признаков и анализ. [IN PROGRESS]
 4. [Статистический анализ аномалий](notebooks/04_anomalies_stats.ipynb) — поиск аномалий статистическими методами. [IN PROGRESS]
-5. [Анализ аномалий с помощью ML](notebooks/05_anomalies_ML.ipynb) — поиск аномалий методами ML. [IN PROGRESS]
 
 ## Как открыть ноутбуки
 
