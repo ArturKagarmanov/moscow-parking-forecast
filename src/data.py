@@ -11,7 +11,7 @@ TEST_START = pd.Timestamp("2026-10-01", tz=LOCAL_TIMEZONE)
 
 
 def load_occupancy(data_dir):
-    """Прочитать все месячные файлы в один DataFrame."""
+    """Прочитать все месячные файлы в од DataFrame."""
     files = sorted(Path(data_dir).glob("occupancy_*.parquet"))
     if not files:
         raise FileNotFoundError(f"Нет файлов occupancy_*.parquet в {data_dir}")
