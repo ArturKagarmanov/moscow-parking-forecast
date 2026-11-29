@@ -10,3 +10,4 @@ datasets
 pyod
 statsmodels
 scipy
+seaborn
