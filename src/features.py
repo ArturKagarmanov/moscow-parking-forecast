@@ -51,6 +51,22 @@ def add_group1_features(occ, train, val):
     return train.join(history, on=keys), val.join(history, on=keys)
 
 
+def add_group2_features(occ, train, val):
+    """Добавить медиану и размах загрузки за четыре прошлых недельных слота."""
+    wide = _occupancy_grid(occ)
+    weekly = pd.concat(
+        [wide.shift(336 * week).stack() for week in range(1, 5)],
+        axis=1,
+    )
+    enough_history = weekly.count(axis=1).ge(2)
+    history = pd.DataFrame({
+        "weekly_median_4": weekly.median(axis=1).where(enough_history),
+        "weekly_range_4": (weekly.max(axis=1) - weekly.min(axis=1)).where(enough_history),
+    })
+    keys = ["slot", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
+
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
     raise NotImplementedError("Построение признаков пока не реализовано.")
