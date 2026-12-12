@@ -66,6 +66,18 @@ def add_group2_features(occ, train, val):
     keys = ["slot", "parking_id"]
     return train.join(history, on=keys), val.join(history, on=keys)
 
+def add_group3_features(train, val):
+    """Добавить номер получасового слота внутри суток и недели."""
+    train = train.copy()
+    val = val.copy()
+
+    for df in (train, val):
+        slot = df["slot"]
+        df["half_hour"] = slot.dt.hour * 2 + slot.dt.minute // 30
+        df["slot_of_week"] = slot.dt.dayofweek * 48 + df["half_hour"]
+
+    return train, val
+
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
