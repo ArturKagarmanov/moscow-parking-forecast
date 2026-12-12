@@ -1,4 +1,116 @@
-"""Общие функции построения признаков и таргета для прогноза на 30 минут."""
+"""Общие функции построения признаков для прогноза загрузки на 24 часа."""
+
+import pandas as pd
+
+from .data import TEST_START, VALIDATION_START
+
+
+def _occupancy_grid(occ):
+    data = occ[["time", "parking_id", "occupancy_rate"]].copy()
+    data = data.sort_values("time")
+    data["slot"] = data["time"].dt.ceil("30min")
+
+    return data.pivot_table(
+        index="slot", columns="parking_id", values="occupancy_rate", aggfunc="last"
+    ).asfreq("30min")
+
+
+def build_baseline_features(occ):
+    """Построить train и val с признаками из исходного бейзлайна."""
+    wide = _occupancy_grid(occ)
+
+    df = pd.concat({
+        "target": wide.stack(),
+        "lag_24h": wide.shift(48).stack(),
+        "lag_7d": wide.shift(336).stack(),
+    }, axis=1).dropna().reset_index()
+
+    df["forecast_time"] = df["slot"] - pd.Timedelta(hours=24)
+    df["hour"] = df["slot"].dt.hour
+    df["day_of_week"] = df["slot"].dt.dayofweek
+
+    train = df[df["slot"] < VALIDATION_START].copy()
+    val = df[(df["forecast_time"] >= VALIDATION_START) & (df["slot"] < TEST_START)].copy()
+    return train, val
+
+
+def add_group1_features(occ, train, val):
+    """Добавить статистики истории на момент выпуска каждого прогноза."""
+    wide = _occupancy_grid(occ)
+    last_24h = wide.rolling(48, min_periods=24)
+    mean_24h = last_24h.mean()
+    mean_3h = wide.rolling(6, min_periods=3).mean()
+
+    history = pd.concat({
+        "mean_24h": mean_24h.stack(),
+        "std_24h": last_24h.std().stack(),
+        "recent_change": (mean_3h - mean_24h).stack(),
+    }, axis=1)
+    history.index = history.index.set_names(["forecast_time", "parking_id"])
+    keys = ["forecast_time", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
+
+def add_group2_features(occ, train, val):
+    """Добавить медиану и размах загрузки за четыре прошлых недельных слота."""
+    wide = _occupancy_grid(occ)
+    weekly = pd.concat(
+        [wide.shift(336 * week).stack() for week in range(1, 5)],
+        axis=1,
+    )
+    enough_history = weekly.count(axis=1).ge(2)
+    history = pd.DataFrame({
+        "weekly_median_4": weekly.median(axis=1).where(enough_history),
+        "weekly_range_4": (weekly.max(axis=1) - weekly.min(axis=1)).where(enough_history),
+    })
+    keys = ["slot", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
+def add_group3_features(train, val):
+    """Добавить номер получасового слота внутри суток и недели."""
+    train = train.copy()
+    val = val.copy()
+
+    for df in (train, val):
+        slot = df["slot"]
+        df["half_hour"] = slot.dt.hour * 2 + slot.dt.minute // 30
+        df["slot_of_week"] = slot.dt.dayofweek * 48 + df["half_hour"]
+
+    return train, val
+
+import numpy as np
+from sklearn.neighbors import NearestNeighbors
+
+def add_group4_features(occ, spots, train, val):
+    wide = _occupancy_grid(occ)
+    coords = spots.set_index("id")[["latitude", "longitude"]]
+    coords = coords.reindex(wide.columns).dropna()
+    pool = coords.loc[coords.index.isin(train["parking_id"].unique())]
+
+    search = NearestNeighbors(metric="haversine").fit(np.radians(pool))
+    nearest = search.kneighbors(
+        np.radians(coords), n_neighbors=min(6, len(pool)), return_distance=False
+    )
+
+    means = {}
+    for parking_id, positions in zip(coords.index, nearest):
+        neighbors = pool.index[positions]
+        neighbors = neighbors[neighbors != parking_id][:5]
+        means[parking_id] = wide[neighbors].mean(axis=1)
+
+    history = (
+        pd.DataFrame(means).stack()
+        .rename("neighbors_mean")
+        .rename_axis(["forecast_time", "parking_id"])
+    )
+
+    train = train.join(history, on=["forecast_time", "parking_id"])
+    val = val.join(history, on=["forecast_time", "parking_id"])
+
+    for df in (train, val):
+        df["neighbor_gap"] = df["lag_24h"] - df["neighbors_mean"]
+
+    return train, val
 
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
