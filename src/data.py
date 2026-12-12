@@ -41,6 +41,23 @@ def prepare_data(data_dir):
     return occ, spots, train_occ, val_occ, test_occ
 
 
+def prepare_forecast_data(data_dir):
+    """Вернуть очищенные occ, spots, train, val и test для прогнозирования.
+
+    Список исключаемых парковок определяется только по допустимым замерам train.
+    Недопустимая загруженность остаётся пропуском, исходные времена сохраняются.
+    """
+    occ, spots, train_occ, _, _ = prepare_data(data_dir)
+    valid_train = train_occ.loc[train_occ["occupancy_rate"].between(0, 100)]
+    summary = valid_train.groupby("parking_id")["occupancy_rate"].agg(["min", "max"])
+    drop_ids = summary.index[summary["min"].eq(100) & summary["max"].eq(100)]
+
+    occ = occ.loc[~occ["parking_id"].isin(drop_ids)].copy()
+    rate = occ["occupancy_rate"]
+    occ["occupancy_rate"] = rate.where(rate.between(0, 100))
+    return occ, spots, *split_occupancy(occ)
+
+
 def preprocess_eda(train_occ, val_occ, test_occ):
     """Вернуть train_eda_occ, val_occ и test_occ после очистки из 01_eda.
 
