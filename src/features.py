@@ -78,6 +78,40 @@ def add_group3_features(train, val):
 
     return train, val
 
+import numpy as np
+from sklearn.neighbors import NearestNeighbors
+
+def add_group4_features(occ, spots, train, val):
+    wide = _occupancy_grid(occ)
+    coords = spots.set_index("id")[["latitude", "longitude"]]
+    coords = coords.reindex(wide.columns).dropna()
+    pool = coords.loc[coords.index.isin(train["parking_id"].unique())]
+
+    search = NearestNeighbors(metric="haversine").fit(np.radians(pool))
+    nearest = search.kneighbors(
+        np.radians(coords), n_neighbors=min(6, len(pool)), return_distance=False
+    )
+
+    means = {}
+    for parking_id, positions in zip(coords.index, nearest):
+        neighbors = pool.index[positions]
+        neighbors = neighbors[neighbors != parking_id][:5]
+        means[parking_id] = wide[neighbors].mean(axis=1)
+
+    history = (
+        pd.DataFrame(means).stack()
+        .rename("neighbors_mean")
+        .rename_axis(["forecast_time", "parking_id"])
+    )
+
+    train = train.join(history, on=["forecast_time", "parking_id"])
+    val = val.join(history, on=["forecast_time", "parking_id"])
+
+    for df in (train, val):
+        df["neighbor_gap"] = df["lag_24h"] - df["neighbors_mean"]
+
+    return train, val
+
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
