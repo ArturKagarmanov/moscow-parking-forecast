@@ -5,15 +5,19 @@ import pandas as pd
 from .data import TEST_START, VALIDATION_START
 
 
-def build_features(occ):
-    """Построить train и val на подготовленных замерах по правилам бейзлайна."""
+def _occupancy_grid(occ):
     data = occ[["time", "parking_id", "occupancy_rate"]].copy()
     data = data.sort_values("time")
     data["slot"] = data["time"].dt.ceil("30min")
 
-    wide = data.pivot_table(
+    return data.pivot_table(
         index="slot", columns="parking_id", values="occupancy_rate", aggfunc="last"
     ).asfreq("30min")
+
+
+def build_baseline_features(occ):
+    """Построить train и val с признаками из исходного бейзлайна."""
+    wide = _occupancy_grid(occ)
 
     df = pd.concat({
         "target": wide.stack(),
@@ -28,6 +32,23 @@ def build_features(occ):
     train = df[df["slot"] < VALIDATION_START].copy()
     val = df[(df["forecast_time"] >= VALIDATION_START) & (df["slot"] < TEST_START)].copy()
     return train, val
+
+
+def add_group1_features(occ, train, val):
+    """Добавить статистики истории на момент выпуска каждого прогноза."""
+    wide = _occupancy_grid(occ)
+    last_24h = wide.rolling(48, min_periods=24)
+    mean_24h = last_24h.mean()
+    mean_3h = wide.rolling(6, min_periods=3).mean()
+
+    history = pd.concat({
+        "mean_24h": mean_24h.stack(),
+        "std_24h": last_24h.std().stack(),
+        "recent_change": (mean_3h - mean_24h).stack(),
+    }, axis=1)
+    history.index = history.index.set_names(["forecast_time", "parking_id"])
+    keys = ["forecast_time", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
 
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
