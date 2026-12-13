@@ -237,6 +237,25 @@ def add_group8_parking_info(spots, train, val):
         val.join(info, on="parking_id", validate="m:1"),
     )
 
+def add_group9_profile_gap(occ, train, val):
+    """Добавить отклонение от обычной загрузки и типичное изменение за сутки."""
+    keys = ["forecast_time", "parking_id"]
+    train_slots = train[keys].rename(columns={"forecast_time": "slot"})
+    val_slots = val[keys].rename(columns={"forecast_time": "slot"})
+
+    # Считаем недельную медиану для слота выпуска прогноза.
+    train_profile, val_profile = add_group2_features(occ, train_slots, val_slots)
+
+    train = train.copy()
+    val = val.copy()
+
+    for df, profile in [(train, train_profile), (val, val_profile)]:
+        usual_now = profile["weekly_median_4"]
+        df["current_gap"] = df["lag_24h"] - usual_now
+        df["typical_change_24h"] = df["weekly_median_4"] - usual_now
+
+    return train, val
+
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
