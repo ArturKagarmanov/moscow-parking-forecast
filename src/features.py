@@ -16,7 +16,7 @@ def _occupancy_grid(occ):
 
 
 def build_baseline_features(occ):
-    """Построить train и val с признаками из исходного бейзлайна."""
+    """Построить train и val с признаками из исходного бейзлайна"""
     wide = _occupancy_grid(occ)
 
     df = pd.concat({
@@ -35,7 +35,7 @@ def build_baseline_features(occ):
 
 
 def add_group1_features(occ, train, val):
-    """Добавить статистики истории на момент выпуска каждого прогноза."""
+    """Добавить статистики истории на момент выпуска каждого прогноза"""
     wide = _occupancy_grid(occ)
     last_24h = wide.rolling(48, min_periods=24)
     mean_24h = last_24h.mean()
@@ -52,7 +52,7 @@ def add_group1_features(occ, train, val):
 
 
 def add_group2_features(occ, train, val):
-    """Добавить медиану и размах загрузки за четыре прошлых недельных слота."""
+    """Добавить медиану и размах загрузки за четыре прошлых недельных слота"""
     wide = _occupancy_grid(occ)
     weekly = pd.concat(
         [wide.shift(336 * week).stack() for week in range(1, 5)],
@@ -67,7 +67,7 @@ def add_group2_features(occ, train, val):
     return train.join(history, on=keys), val.join(history, on=keys)
 
 def add_group3_features(train, val):
-    """Добавить номер получасового слота внутри суток и недели."""
+    """Добавить номер получасового слота внутри суток и недели"""
     train = train.copy()
     val = val.copy()
 
@@ -111,6 +111,131 @@ def add_group4_features(occ, spots, train, val):
         df["neighbor_gap"] = df["lag_24h"] - df["neighbors_mean"]
 
     return train, val
+
+def add_group4_radius_features(occ, spots, train, val):
+    """Добавить среднюю загрузку до пяти соседей в радиусе 1 км."""
+    wide = _occupancy_grid(occ)
+    coords = spots.set_index("id")[["latitude", "longitude"]]
+    coords = coords.reindex(wide.columns).dropna()
+    pool = coords.loc[coords.index.isin(train["parking_id"].unique())]
+
+    search = NearestNeighbors(metric="haversine").fit(np.radians(pool))
+    distances, positions = search.kneighbors(
+        np.radians(coords), n_neighbors=min(6, len(pool))
+    )
+    distances *= 6_371_000  # Расстояния в метрах
+
+    means = {}
+    for parking_id, meters, indices in zip(coords.index, distances, positions):
+        ids = pool.index[indices]
+        neighbors = ids[(ids != parking_id) & (meters <= 1000)][:5]
+        means[parking_id] = wide[neighbors].mean(axis=1)
+
+    history = (
+        pd.DataFrame(means).stack()
+        .rename("neighbors_mean")
+        .rename_axis(["forecast_time", "parking_id"])
+    )
+
+    keys = ["forecast_time", "parking_id"]
+    train = train.join(history, on=keys)
+    val = val.join(history, on=keys)
+
+    for part in (train, val):
+        part["neighbor_gap"] = part["lag_24h"] - part["neighbors_mean"]
+
+    return train, val
+
+
+def add_group5_features(occ, train, val):
+    """Добавить признаки состояния парковки на момент выпуска прогноза"""
+    wide = _occupancy_grid(occ)
+    observed = wide.notna()
+
+    # Доля доступных замеров с загрузкой от 90%
+    full = wide.ge(90).astype(float).where(observed)
+    full_share = full.rolling(48, min_periods=1).mean()
+
+    # Доля всех получасовых слотов, в которых есть замер
+    observed_share = observed.rolling(48, min_periods=1).sum() / 48
+
+    def count_unchanged(series):
+        new_run = series.ne(series.shift()).fillna(True)
+        run_length = series.groupby(new_run.cumsum()).cumcount() + 1
+        return run_length.where(series.notna())
+
+    unchanged = wide.apply(count_unchanged)
+
+    history = pd.concat({
+        "full_share_24h": full_share.stack(),
+        "observed_share_24h": observed_share.stack(),
+        "unchanged_slots": unchanged.stack(),
+    }, axis=1).rename_axis(["forecast_time", "parking_id"])
+
+    keys = ["forecast_time", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
+
+"""Дополнения к features.py: календарь и длинные недельные профили."""
+import holidays
+import pandas as pd
+
+from .features import _occupancy_grid
+
+
+def add_group6_calendar(train, val, years=range(2025, 2028)):
+    """Праздники и выходные по календарю РФ для целевого слота и для слота lag_7d."""
+    days_off = set(holidays.country_holidays("RU", years=years).keys())
+
+    def mark(df):
+        df = df.copy()
+        day = df["slot"].dt.date
+        next_day = (df["slot"] + pd.Timedelta(days=1)).dt.date
+        lag_day = (df["slot"] - pd.Timedelta(days=7)).dt.date
+        df["is_holiday"] = day.isin(days_off).astype(int)
+        df["is_day_off"] = ((df["day_of_week"] >= 5) | (df["is_holiday"] == 1)).astype(int)
+        df["is_preholiday"] = next_day.isin(days_off).astype(int)
+        # Если день lag_7d был праздником, lag_7d и недельные профили показывают другой режим
+        df["lag_7d_was_holiday"] = lag_day.isin(days_off).astype(int)
+        return df
+
+    return mark(train), mark(val)
+
+
+def add_group7_profiles(occ, train, val, weeks=8):
+    """Среднее, медиана и разброс того же слота за последние `weeks` недель, плюс lag_14d."""
+    wide = _occupancy_grid(occ)
+    stacked = pd.concat(
+        [wide.shift(336 * week).stack() for week in range(1, weeks + 1)], axis=1
+    )
+    enough = stacked.count(axis=1).ge(3)
+    history = pd.DataFrame({
+        f"weekly_median_{weeks}": stacked.median(axis=1).where(enough),
+        f"weekly_mean_{weeks}": stacked.mean(axis=1).where(enough),
+        f"weekly_std_{weeks}": stacked.std(axis=1).where(enough),
+        "lag_14d": wide.shift(672).stack(),
+    })
+    history.index = history.index.set_names(["slot", "parking_id"])
+    keys = ["slot", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
+
+def add_group8_parking_info(spots, train, val):
+    """Добавить вместимость, тип парковки и наличие станции метро."""
+    info = spots.set_index("id")[["common_spaces", "name_ru", "subway_ru"]].copy()
+
+    info["common_spaces"] = info["common_spaces"].astype(float)
+    info["is_intercept"] = info["name_ru"].str.contains(
+        "перехватывающ", case=False, na=False
+    ).astype(int)
+    info["has_subway"] = info["subway_ru"].fillna("").str.strip().ne("").astype(int)
+
+    info = info[["common_spaces", "is_intercept", "has_subway"]]
+
+    return (
+        train.join(info, on="parking_id", validate="m:1"),
+        val.join(info, on="parking_id", validate="m:1"),
+    )
 
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):

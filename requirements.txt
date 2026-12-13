@@ -11,3 +11,4 @@ pyod
 statsmodels
 scipy
 seaborn
+holidays
