@@ -16,7 +16,7 @@ def _occupancy_grid(occ):
 
 
 def build_baseline_features(occ):
-    """Построить train и val с признаками из исходного бейзлайна."""
+    """Построить train и val с признаками из исходного бейзлайна"""
     wide = _occupancy_grid(occ)
 
     df = pd.concat({
@@ -35,7 +35,7 @@ def build_baseline_features(occ):
 
 
 def add_group1_features(occ, train, val):
-    """Добавить статистики истории на момент выпуска каждого прогноза."""
+    """Добавить статистики истории на момент выпуска каждого прогноза"""
     wide = _occupancy_grid(occ)
     last_24h = wide.rolling(48, min_periods=24)
     mean_24h = last_24h.mean()
@@ -52,7 +52,7 @@ def add_group1_features(occ, train, val):
 
 
 def add_group2_features(occ, train, val):
-    """Добавить медиану и размах загрузки за четыре прошлых недельных слота."""
+    """Добавить медиану и размах загрузки за четыре прошлых недельных слота"""
     wide = _occupancy_grid(occ)
     weekly = pd.concat(
         [wide.shift(336 * week).stack() for week in range(1, 5)],
@@ -67,7 +67,7 @@ def add_group2_features(occ, train, val):
     return train.join(history, on=keys), val.join(history, on=keys)
 
 def add_group3_features(train, val):
-    """Добавить номер получасового слота внутри суток и недели."""
+    """Добавить номер получасового слота внутри суток и недели"""
     train = train.copy()
     val = val.copy()
 
@@ -123,7 +123,7 @@ def add_group4_radius_features(occ, spots, train, val):
     distances, positions = search.kneighbors(
         np.radians(coords), n_neighbors=min(6, len(pool))
     )
-    distances *= 6_371_000  # Расстояния в метрах.
+    distances *= 6_371_000  # Расстояния в метрах
 
     means = {}
     for parking_id, meters, indices in zip(coords.index, distances, positions):
@@ -145,6 +145,36 @@ def add_group4_radius_features(occ, spots, train, val):
         part["neighbor_gap"] = part["lag_24h"] - part["neighbors_mean"]
 
     return train, val
+
+
+def add_group5_features(occ, train, val):
+    """Добавить признаки состояния парковки на момент выпуска прогноза"""
+    wide = _occupancy_grid(occ)
+    observed = wide.notna()
+
+    # Доля доступных замеров с загрузкой от 90%
+    full = wide.ge(90).astype(float).where(observed)
+    full_share = full.rolling(48, min_periods=1).mean()
+
+    # Доля всех получасовых слотов, в которых есть замер
+    observed_share = observed.rolling(48, min_periods=1).sum() / 48
+
+    def count_unchanged(series):
+        new_run = series.ne(series.shift()).fillna(True)
+        run_length = series.groupby(new_run.cumsum()).cumcount() + 1
+        return run_length.where(series.notna())
+
+    unchanged = wide.apply(count_unchanged)
+
+    history = pd.concat({
+        "full_share_24h": full_share.stack(),
+        "observed_share_24h": observed_share.stack(),
+        "unchanged_slots": unchanged.stack(),
+    }, axis=1).rename_axis(["forecast_time", "parking_id"])
+
+    keys = ["forecast_time", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
