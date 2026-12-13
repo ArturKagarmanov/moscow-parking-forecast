@@ -220,6 +220,24 @@ def add_group7_profiles(occ, train, val, weeks=8):
     return train.join(history, on=keys), val.join(history, on=keys)
 
 
+def add_group8_parking_info(spots, train, val):
+    """Добавить вместимость, тип парковки и наличие станции метро."""
+    info = spots.set_index("id")[["common_spaces", "name_ru", "subway_ru"]].copy()
+
+    info["common_spaces"] = info["common_spaces"].astype(float)
+    info["is_intercept"] = info["name_ru"].str.contains(
+        "перехватывающ", case=False, na=False
+    ).astype(int)
+    info["has_subway"] = info["subway_ru"].fillna("").str.strip().ne("").astype(int)
+
+    info = info[["common_spaces", "is_intercept", "has_subway"]]
+
+    return (
+        train.join(info, on="parking_id", validate="m:1"),
+        val.join(info, on="parking_id", validate="m:1"),
+    )
+
+
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
     raise NotImplementedError("Построение признаков пока не реализовано.")
