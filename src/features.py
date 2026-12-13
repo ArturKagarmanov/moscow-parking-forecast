@@ -267,14 +267,42 @@ def add_group9_profile_gap(occ, train, val):
 
     return train, val
 
+def add_group10_features(occ, train, val):
+    """Добавить дополнительные лаги и статистики за последние семь суток."""
+    wide = _occupancy_grid(occ)
+
+    # Недельные статистики на момент выпуска прогноза
+    weekly = wide.rolling(336, min_periods=48)
+    observed_share = wide.notna().rolling(336, min_periods=1).sum() / 336
+
+    history = pd.concat({
+        "lag_48h": wide.shift(48).stack(),
+        "lag_72h": wide.shift(96).stack(),
+        "mean_7d": weekly.mean().stack(),
+        "std_7d": weekly.std().stack(),
+        "observed_share_7d": observed_share.stack(),
+    }, axis=1).rename_axis(["forecast_time", "parking_id"])
+
+    keys = ["forecast_time", "parking_id"]
+    train = train.join(history, on=keys)
+    val = val.join(history, on=keys)
+
+    # Разница между историческими значениями загруженности
+    for part in (train, val):
+        part["lag_24h_minus_7d"] = part["lag_24h"] - part["lag_7d"]
+        part["trend_24h"] = part["lag_24h"] - part["lag_48h"]
+
+    return train, val
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ, spots):
     """Подготовить train, val и test для прогноза на 24 часа."""
     columns = ["time", "parking_id", "occupancy_rate"]
+
     occ = pd.concat(
         [part[columns] for part in (train_anomaly_occ, val_occ, test_occ)],
         ignore_index=True,
     )
+
     occ["time"] = occ["time"].dt.tz_convert("Europe/Moscow")
 
     train, val, test = build_baseline_features(occ, include_test=True)
@@ -286,6 +314,7 @@ def prepare_features(train_anomaly_occ, val_occ, test_occ, spots):
     train, evaluation = add_group4_radius_features(occ, spots, train, evaluation)
     train, evaluation = add_group6_calendar(train, evaluation)
     train, evaluation = add_group9_profile_gap(occ, train, evaluation)
+    train, evaluation = add_group10_features(occ, train, evaluation)
 
     val = evaluation.loc[evaluation["slot"] < TEST_START].copy()
     test = evaluation.loc[evaluation["forecast_time"] >= TEST_START].copy()
