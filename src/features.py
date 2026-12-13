@@ -112,6 +112,39 @@ def add_group4_features(occ, spots, train, val):
 
     return train, val
 
+def add_group4_radius_features(occ, spots, train, val):
+    """Добавить среднюю загрузку до пяти соседей в радиусе 1 км."""
+    wide = _occupancy_grid(occ)
+    coords = spots.set_index("id")[["latitude", "longitude"]]
+    coords = coords.reindex(wide.columns).dropna()
+    pool = coords.loc[coords.index.isin(train["parking_id"].unique())]
+
+    search = NearestNeighbors(metric="haversine").fit(np.radians(pool))
+    distances, positions = search.kneighbors(
+        np.radians(coords), n_neighbors=min(6, len(pool))
+    )
+    distances *= 6_371_000  # Расстояния в метрах.
+
+    means = {}
+    for parking_id, meters, indices in zip(coords.index, distances, positions):
+        ids = pool.index[indices]
+        neighbors = ids[(ids != parking_id) & (meters <= 1000)][:5]
+        means[parking_id] = wide[neighbors].mean(axis=1)
+
+    history = (
+        pd.DataFrame(means).stack()
+        .rename("neighbors_mean")
+        .rename_axis(["forecast_time", "parking_id"])
+    )
+
+    keys = ["forecast_time", "parking_id"]
+    train = train.join(history, on=keys)
+    val = val.join(history, on=keys)
+
+    for part in (train, val):
+        part["neighbor_gap"] = part["lag_24h"] - part["neighbors_mean"]
+
+    return train, val
 
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
