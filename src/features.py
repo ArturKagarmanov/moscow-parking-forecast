@@ -176,6 +176,50 @@ def add_group5_features(occ, train, val):
     return train.join(history, on=keys), val.join(history, on=keys)
 
 
+"""Дополнения к features.py: календарь и длинные недельные профили."""
+import holidays
+import pandas as pd
+
+from .features import _occupancy_grid
+
+
+def add_group6_calendar(train, val, years=range(2025, 2028)):
+    """Праздники и выходные по календарю РФ для целевого слота и для слота lag_7d."""
+    days_off = set(holidays.country_holidays("RU", years=years).keys())
+
+    def mark(df):
+        df = df.copy()
+        day = df["slot"].dt.date
+        next_day = (df["slot"] + pd.Timedelta(days=1)).dt.date
+        lag_day = (df["slot"] - pd.Timedelta(days=7)).dt.date
+        df["is_holiday"] = day.isin(days_off).astype(int)
+        df["is_day_off"] = ((df["day_of_week"] >= 5) | (df["is_holiday"] == 1)).astype(int)
+        df["is_preholiday"] = next_day.isin(days_off).astype(int)
+        # Если день lag_7d был праздником, lag_7d и недельные профили показывают другой режим
+        df["lag_7d_was_holiday"] = lag_day.isin(days_off).astype(int)
+        return df
+
+    return mark(train), mark(val)
+
+
+def add_group7_profiles(occ, train, val, weeks=8):
+    """Среднее, медиана и разброс того же слота за последние `weeks` недель, плюс lag_14d."""
+    wide = _occupancy_grid(occ)
+    stacked = pd.concat(
+        [wide.shift(336 * week).stack() for week in range(1, weeks + 1)], axis=1
+    )
+    enough = stacked.count(axis=1).ge(3)
+    history = pd.DataFrame({
+        f"weekly_median_{weeks}": stacked.median(axis=1).where(enough),
+        f"weekly_mean_{weeks}": stacked.mean(axis=1).where(enough),
+        f"weekly_std_{weeks}": stacked.std(axis=1).where(enough),
+        "lag_14d": wide.shift(672).stack(),
+    })
+    history.index = history.index.set_names(["slot", "parking_id"])
+    keys = ["slot", "parking_id"]
+    return train.join(history, on=keys), val.join(history, on=keys)
+
+
 def prepare_features(train_anomaly_occ, val_occ, test_occ):
     """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
     raise NotImplementedError("Построение признаков пока не реализовано.")
