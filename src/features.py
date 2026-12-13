@@ -15,7 +15,7 @@ def _occupancy_grid(occ):
     ).asfreq("30min")
 
 
-def build_baseline_features(occ):
+def build_baseline_features(occ, *, include_test=False):
     """Построить train и val с признаками из исходного бейзлайна"""
     wide = _occupancy_grid(occ)
 
@@ -23,7 +23,7 @@ def build_baseline_features(occ):
         "target": wide.stack(),
         "lag_24h": wide.shift(48).stack(),
         "lag_7d": wide.shift(336).stack(),
-    }, axis=1).dropna().reset_index()
+    }, axis=1).dropna(subset=['target']).reset_index()
 
     df["forecast_time"] = df["slot"] - pd.Timedelta(hours=24)
     df["hour"] = df["slot"].dt.hour
@@ -31,6 +31,9 @@ def build_baseline_features(occ):
 
     train = df[df["slot"] < VALIDATION_START].copy()
     val = df[(df["forecast_time"] >= VALIDATION_START) & (df["slot"] < TEST_START)].copy()
+    if include_test:
+        test = df.loc[df["forecast_time"] >= TEST_START].copy()
+        return train, val, test
     return train, val
 
 
@@ -158,12 +161,20 @@ def add_group5_features(occ, train, val):
 
     # Доля всех получасовых слотов, в которых есть замер
     observed_share = observed.rolling(48, min_periods=1).sum() / 48
-
+    previous_slot_was_empty = ~observed.any(axis=1)
+    previous_slot_was_empty = previous_slot_was_empty.shift(1, fill_value=False)
     def count_unchanged(series):
-        new_run = series.ne(series.shift()).fillna(True)
-        run_length = series.groupby(new_run.cumsum()).cumcount() + 1
-        return run_length.where(series.notna())
+        has_value = series.notna()
 
+        same_as_previous = series.eq(series.shift(1))
+        same_after_gap = previous_slot_was_empty & series.eq(series.shift(2))
+
+        continues_run = (same_as_previous | same_after_gap).fillna(False)
+        starts_run = has_value & ~continues_run
+
+        run_id = starts_run.cumsum()
+        run_length = has_value.astype(int).groupby(run_id).cumsum()
+        return run_length.where(has_value)
     unchanged = wide.apply(count_unchanged)
 
     history = pd.concat({
@@ -257,6 +268,26 @@ def add_group9_profile_gap(occ, train, val):
     return train, val
 
 
-def prepare_features(train_anomaly_occ, val_occ, test_occ):
-    """Заглушка: позже вернёт train_occ, val_occ и test_occ с признаками."""
-    raise NotImplementedError("Построение признаков пока не реализовано.")
+def prepare_features(train_anomaly_occ, val_occ, test_occ, spots):
+    """Подготовить train, val и test для прогноза на 24 часа."""
+    columns = ["time", "parking_id", "occupancy_rate"]
+    occ = pd.concat(
+        [part[columns] for part in (train_anomaly_occ, val_occ, test_occ)],
+        ignore_index=True,
+    )
+    occ["time"] = occ["time"].dt.tz_convert("Europe/Moscow")
+
+    train, val, test = build_baseline_features(occ, include_test=True)
+    evaluation = pd.concat([val, test], ignore_index=True)
+
+    train, evaluation = add_group1_features(occ, train, evaluation)
+    train, evaluation = add_group2_features(occ, train, evaluation)
+    train, evaluation = add_group3_features(train, evaluation)
+    train, evaluation = add_group4_radius_features(occ, spots, train, evaluation)
+    train, evaluation = add_group6_calendar(train, evaluation)
+    train, evaluation = add_group9_profile_gap(occ, train, evaluation)
+
+    val = evaluation.loc[evaluation["slot"] < TEST_START].copy()
+    test = evaluation.loc[evaluation["forecast_time"] >= TEST_START].copy()
+
+    return train, val, test
